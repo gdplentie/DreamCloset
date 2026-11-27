@@ -1,20 +1,17 @@
-
 require("dotenv").config();
 
 const express = require("express");
 const cors = require("cors");
 const mysql = require("mysql2/promise");
 
-// Cria a aplicação Express
 const app = express();
 
-// Permite que o frontend faça requisições à API
-app.use(cors({ origin: "http://localhost:5173" }));
+app.use(cors({
+  origin: "http://localhost:5173"
+}));
 
-// Permite receber dados em formato JSON
 app.use(express.json());
 
-// Cria o pool de conexões com o MySQL
 const pool = mysql.createPool({
   host: process.env.DB_HOST,
   port: Number(process.env.DB_PORT || 3306),
@@ -25,7 +22,7 @@ const pool = mysql.createPool({
   connectionLimit: 10
 });
 
-// Rota GET: consulta e retorna os cursos cadastrados
+// ROTA GET: consultar cursos
 app.get("/api/cursos", async (req, res) => {
   try {
     const [linhas] = await pool.execute(
@@ -33,19 +30,24 @@ app.get("/api/cursos", async (req, res) => {
     );
 
     res.json(linhas);
+
   } catch (erro) {
     console.error(erro);
+
     res.status(500).json({
       erro: "Falha ao consultar cursos."
     });
   }
 });
 
-// Rota POST: recebe e salva um novo curso
+// ROTA POST: cadastrar cursos
 app.post("/api/cursos", async (req, res) => {
-  const { nome, area, descricao = "" } = req.body;
+  const {
+    nome,
+    area,
+    descricao = ""
+  } = req.body;
 
-  // Valida os dados recebidos
   if (
     typeof nome !== "string" ||
     nome.trim().length < 3 ||
@@ -63,7 +65,11 @@ app.post("/api/cursos", async (req, res) => {
   try {
     const [resultado] = await pool.execute(
       "INSERT INTO cursos (nome, area, descricao) VALUES (?, ?, ?)",
-      [nome.trim(), area.trim(), descricao.trim()]
+      [
+        nome.trim(),
+        area.trim(),
+        descricao.trim()
+      ]
     );
 
     res.status(201).json({
@@ -72,15 +78,17 @@ app.post("/api/cursos", async (req, res) => {
       area: area.trim(),
       descricao: descricao.trim()
     });
+
   } catch (erro) {
     console.error(erro);
+
     res.status(500).json({
       erro: "Falha ao salvar curso."
     });
   }
 });
 
-// Inicia o servidor
+// INICIAR SERVIDOR
 const porta = Number(process.env.PORT || 3001);
 
 app.listen(porta, () => {
