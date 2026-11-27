@@ -13,6 +13,7 @@ import {
 import { StatCard } from '../components/StatCard';
 import { FormField } from '../components/FormField';
 import { CategoryBadge } from '../components/CategoryBadge';
+import { api, type AccountUser } from './services/api';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 interface ClothingItem {
@@ -25,6 +26,7 @@ interface Look {
   items: string[]; createdAt: string; isFavorite: boolean;
 }
 interface UserProfile {
+  id?: number;
   name: string; email: string; personalStyle: string[];
   joinedAt: string; photoUrl?: string;
 }
@@ -35,14 +37,38 @@ interface AppSettings {
 }
 
 // ─── Storage ──────────────────────────────────────────────────────────────────
-const KEYS = {
-  ITEMS: 'dreamcloset_items', LOOKS: 'dreamcloset_looks',
-  USER: 'dreamcloset_user', AUTH: 'dreamcloset_auth',
-  SETTINGS: 'dreamcloset_settings',
+const ACTIVE_USER_KEY = 'dreamcloset_active_user_id';
+const AUTH_KEY = 'dreamcloset_auth';
+const keysForUser = () => {
+  const id = localStorage.getItem(ACTIVE_USER_KEY);
+  const suffix = id ? `_${id}` : '_guest';
+  return {
+    ITEMS: `dreamcloset_items${suffix}`,
+    LOOKS: `dreamcloset_looks${suffix}`,
+    USER: `dreamcloset_user${suffix}`,
+    SETTINGS: `dreamcloset_settings${suffix}`,
+  };
 };
 const storage = {
-  getItems(): ClothingItem[] { const d = localStorage.getItem(KEYS.ITEMS); return d ? JSON.parse(d) : []; },
-  saveItems(items: ClothingItem[]) { localStorage.setItem(KEYS.ITEMS, JSON.stringify(items)); },
+  setActiveUser(user: AccountUser) {
+    localStorage.setItem(ACTIVE_USER_KEY, String(user.id));
+    localStorage.setItem(AUTH_KEY, 'true');
+    const previous = this.getUser();
+    this.saveUser({
+      id: user.id, name: user.name, email: user.email,
+      personalStyle: previous?.personalStyle || [],
+      joinedAt: user.joinedAt || previous?.joinedAt || new Date().toISOString(),
+      photoUrl: previous?.photoUrl,
+    });
+    this.saveSettings(user.settings);
+    window.dispatchEvent(new Event('dreamcloset-user-changed'));
+  },
+  getActiveUserId(): number | null {
+    const id = Number(localStorage.getItem(ACTIVE_USER_KEY));
+    return Number.isInteger(id) && id > 0 ? id : null;
+  },
+  getItems(): ClothingItem[] { const d = localStorage.getItem(keysForUser().ITEMS); return d ? JSON.parse(d) : []; },
+  saveItems(items: ClothingItem[]) { localStorage.setItem(keysForUser().ITEMS, JSON.stringify(items)); },
   addItem(item: Omit<ClothingItem, 'id' | 'createdAt'>): ClothingItem {
     const items = this.getItems();
     const newItem = { ...item, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
@@ -53,8 +79,8 @@ const storage = {
     if (i !== -1) { items[i] = { ...items[i], ...updates }; this.saveItems(items); }
   },
   deleteItem(id: string) { this.saveItems(this.getItems().filter(x => x.id !== id)); },
-  getLooks(): Look[] { const d = localStorage.getItem(KEYS.LOOKS); return d ? JSON.parse(d) : []; },
-  saveLooks(looks: Look[]) { localStorage.setItem(KEYS.LOOKS, JSON.stringify(looks)); },
+  getLooks(): Look[] { const d = localStorage.getItem(keysForUser().LOOKS); return d ? JSON.parse(d) : []; },
+  saveLooks(looks: Look[]) { localStorage.setItem(keysForUser().LOOKS, JSON.stringify(looks)); },
   addLook(look: Omit<Look, 'id' | 'createdAt'>): Look {
     const looks = this.getLooks();
     const newLook = { ...look, id: crypto.randomUUID(), createdAt: new Date().toISOString() };
@@ -65,16 +91,19 @@ const storage = {
     if (i !== -1) { looks[i] = { ...looks[i], ...updates }; this.saveLooks(looks); }
   },
   deleteLook(id: string) { this.saveLooks(this.getLooks().filter(x => x.id !== id)); },
-  getUser(): UserProfile | null { const d = localStorage.getItem(KEYS.USER); return d ? JSON.parse(d) : null; },
-  saveUser(user: UserProfile) { localStorage.setItem(KEYS.USER, JSON.stringify(user)); },
-  isAuthenticated(): boolean { return localStorage.getItem(KEYS.AUTH) === 'true'; },
-  setAuthenticated(value: boolean) { localStorage.setItem(KEYS.AUTH, value.toString()); },
+  getUser(): UserProfile | null { const d = localStorage.getItem(keysForUser().USER); return d ? JSON.parse(d) : null; },
+  saveUser(user: UserProfile) { localStorage.setItem(keysForUser().USER, JSON.stringify(user)); },
+  isAuthenticated(): boolean { return localStorage.getItem(AUTH_KEY) === 'true' && this.getActiveUserId() !== null; },
+  setAuthenticated(value: boolean) {
+    if (!value) { localStorage.removeItem(AUTH_KEY); localStorage.removeItem(ACTIVE_USER_KEY); }
+    else localStorage.setItem(AUTH_KEY, 'true');
+  },
   getSettings(): AppSettings {
-    const d = localStorage.getItem(KEYS.SETTINGS);
+    const d = localStorage.getItem(keysForUser().SETTINGS);
     return d ? JSON.parse(d) : { darkMode: false, colorblindMode: 'none', fontSize: 16 };
   },
-  saveSettings(s: AppSettings) { localStorage.setItem(KEYS.SETTINGS, JSON.stringify(s)); },
-  clearAll() { Object.values(KEYS).forEach(k => localStorage.removeItem(k)); },
+  saveSettings(s: AppSettings) { localStorage.setItem(keysForUser().SETTINGS, JSON.stringify(s)); },
+  clearAll() { const keys = keysForUser(); Object.values(keys).forEach(k => localStorage.removeItem(k)); this.setAuthenticated(false); },
 };
 
 // ─── Settings Context ─────────────────────────────────────────────────────────
@@ -94,12 +123,19 @@ function SettingsProvider({ children }: { children: React.ReactNode }) {
   const [settings, setSettings] = useState<AppSettings>(() => storage.getSettings());
 
   useEffect(() => {
+    const reload = () => setSettings(storage.getSettings());
+    window.addEventListener('dreamcloset-user-changed', reload);
+    return () => window.removeEventListener('dreamcloset-user-changed', reload);
+  }, []);
+
+  useEffect(() => {
     const html = document.documentElement;
     html.classList.toggle('dark-mode', settings.darkMode);
     html.classList.remove('protanopia', 'deuteranopia', 'tritanopia');
     if (settings.colorblindMode !== 'none') html.classList.add(settings.colorblindMode);
     html.style.setProperty('--font-size', `${settings.fontSize}px`);
     storage.saveSettings(settings);
+    if (storage.isAuthenticated()) api.updateSettings(settings).catch(error => console.error('Não foi possível salvar as preferências:', error));
   }, [settings]);
 
   const toggleDark = () => setSettings(s => ({ ...s, darkMode: !s.darkMode }));
@@ -192,12 +228,17 @@ function Login() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [loading, setLoading] = useState(false);
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); setError('');
     if (!email || !password) { setError('Por favor, preencha todos os campos'); return; }
-    storage.setAuthenticated(true);
-    if (!storage.getUser()) storage.saveUser({ name: email.split('@')[0], email, personalStyle: [], joinedAt: new Date().toISOString() });
-    navigate('/app');
+    setLoading(true);
+    try {
+      const result = await api.login({ email, password });
+      storage.setActiveUser(result.user);
+      navigate('/app', { replace: true });
+    } catch (error) { setError(error instanceof Error ? error.message : 'Não foi possível entrar.'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -210,7 +251,7 @@ function Login() {
           <FormField id="password" label="Senha" type="password" value={password} onChange={setPassword}
             placeholder="••••••••" required hasError={!!error} autoComplete="current-password" />
           {error && <div className="text-red-600 text-sm" role="alert">{error}</div>}
-          <button type="submit" className={`w-full ${btnPrimary}`}>Entrar</button>
+          <button type="submit" disabled={loading} className={`w-full ${btnPrimary} disabled:opacity-60`}>{loading ? 'Entrando...' : 'Entrar'}</button>
           <div className="space-y-3 text-center">
             <Link to="/forgot-password" className="block text-gray-700 hover:text-[#733D26] underline min-h-[44px] flex items-center justify-center">Esqueceu a senha?</Link>
             <p className="text-gray-700">Não tem uma conta? <Link to="/signup" className="text-[#733D26] font-medium hover:underline">Cadastre-se</Link></p>
@@ -230,14 +271,19 @@ function Signup() {
   const [confirm, setConfirm] = useState('');
   const [error, setError] = useState('');
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const [loading, setLoading] = useState(false);
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); setError('');
     if (!name || !email || !password || !confirm) { setError('Por favor, preencha todos os campos'); return; }
     if (password !== confirm) { setError('As senhas não coincidem'); return; }
     if (password.length < 8) { setError('A senha deve ter pelo menos 8 caracteres'); return; }
-    storage.saveUser({ name, email, personalStyle: [], joinedAt: new Date().toISOString() });
-    storage.setAuthenticated(true);
-    navigate('/app');
+    setLoading(true);
+    try {
+      const result = await api.signup({ name, email, password });
+      storage.setActiveUser(result.user);
+      navigate('/app', { replace: true });
+    } catch (error) { setError(error instanceof Error ? error.message : 'Não foi possível criar a conta.'); }
+    finally { setLoading(false); }
   };
 
   return (
@@ -254,7 +300,7 @@ function Signup() {
           <FormField id="confirm" label="Confirmar Senha" type="password" value={confirm} onChange={setConfirm}
             placeholder="••••••••" required autoComplete="new-password" />
           {error && <div className="text-red-600 text-sm" role="alert">{error}</div>}
-          <button type="submit" className={`w-full ${btnPrimary}`}>Criar Conta</button>
+          <button type="submit" disabled={loading} className={`w-full ${btnPrimary} disabled:opacity-60`}>{loading ? 'Criando conta...' : 'Criar Conta'}</button>
           <p className="text-center text-gray-700">Já tem uma conta? <Link to="/login" className="text-[#733D26] font-medium hover:underline">Entrar</Link></p>
         </form>
       </div>
@@ -279,8 +325,8 @@ function ForgotPassword() {
         {!submitted ? (
           <form onSubmit={e => { e.preventDefault(); setSubmitted(true); }} className="space-y-6">
             <FormField id="fp-email" label="Endereço de e-mail" type="email" value={email} onChange={setEmail}
-              placeholder="seu@email.com" required hint="Enviaremos instruções para redefinir sua senha." autoComplete="email" />
-            <button type="submit" className={`w-full ${btnPrimary}`}>Enviar link de redefinição</button>
+              placeholder="seu@email.com" required hint="A recuperação por e-mail ainda não está configurada." autoComplete="email" />
+            <button type="submit" disabled className={`w-full ${btnPrimary} opacity-60 cursor-not-allowed`}>Recuperação indisponível</button>
             <Link to="/login" className="flex items-center justify-center gap-2 text-gray-500 hover:text-[#733D26] min-h-[44px]">
               <ArrowLeft size={20} aria-hidden="true" />Voltar ao login
             </Link>
@@ -288,7 +334,7 @@ function ForgotPassword() {
         ) : (
           <div className="text-center space-y-6">
             <div className="bg-[#FDE8EC] border border-[#FFB6C1] rounded-lg p-6">
-              <p className="text-[#733D26]">Instruções de redefinição foram enviadas para <strong>{email}</strong></p>
+              <p className="text-[#733D26]">A recuperação de senha ainda não foi configurada. Entre em contato com a administração do projeto para recuperar o acesso.</p>
             </div>
             <Link to="/login" className="flex items-center justify-center gap-2 text-gray-500 hover:text-[#733D26] min-h-[44px]">
               <ArrowLeft size={20} aria-hidden="true" />Voltar ao login
@@ -306,10 +352,14 @@ function DeleteAccount() {
   const [confirmation, setConfirmation] = useState('');
   const [error, setError] = useState('');
 
-  const handleDelete = (e: React.FormEvent) => {
+  const handleDelete = async (e: React.FormEvent) => {
     e.preventDefault(); setError('');
     if (confirmation !== 'EXCLUIR') { setError('Por favor, digite EXCLUIR para confirmar'); return; }
-    storage.clearAll(); navigate('/login');
+    try {
+      await api.deleteAccount();
+      storage.clearAll();
+      navigate('/login', { replace: true });
+    } catch (error) { setError(error instanceof Error ? error.message : 'Não foi possível excluir a conta.'); }
   };
 
   return (
@@ -323,13 +373,13 @@ function DeleteAccount() {
             <AlertTriangle className="text-red-600" size={32} aria-hidden="true" />
             <h1 className="text-2xl font-bold text-[#733D26]">Excluir Conta</h1>
           </div>
-          <p className="text-gray-500">Esta ação não pode ser desfeita. Todos os seus dados serão permanentemente excluídos deste dispositivo.</p>
+          <p className="text-gray-500">Esta ação não pode ser desfeita. Sua conta será excluída do banco de dados. Os dados locais desta conta neste navegador também serão removidos.</p>
         </div>
         <form onSubmit={handleDelete} className="space-y-6">
           <div className="bg-red-50 border border-red-200 rounded-lg p-6">
             <h2 className="font-semibold text-red-900 mb-3">O que será excluído:</h2>
             <ul className="space-y-2 text-red-800">
-              {['Todas as suas peças de roupa', 'Todos os looks e outfits salvos', 'Suas preferências de estilo pessoal', 'Informações da conta'].map(t => (
+              {['Sua conta e informações de cadastro no banco de dados', 'As peças e os looks salvos localmente neste navegador', 'As preferências locais desta conta'].map(t => (
                 <li key={t}>• {t}</li>
               ))}
             </ul>
@@ -1528,39 +1578,45 @@ function SettingsScreen() {
     reader.readAsDataURL(file);
   };
 
-  const saveName = () => {
+  const saveName = async () => {
     setNameError('');
     if (!nameInput.trim()) { setNameError('O nome não pode ficar vazio.'); return; }
     if (nameInput.trim().length < 2) { setNameError('Mínimo 2 caracteres.'); return; }
-    const updated = { ...user!, name: nameInput.trim() };
-    storage.saveUser(updated);
-    setUser(updated);
-    setEditingName(false);
-    showToast('Nome atualizado com sucesso!');
+    try {
+      const result = await api.updateProfile({ name: nameInput.trim(), email: user!.email });
+      const updated = { ...user!, name: result.user.name, email: result.user.email };
+      storage.saveUser(updated); setUser(updated); setEditingName(false);
+      showToast('Nome atualizado com sucesso!');
+    } catch (error) { setNameError(error instanceof Error ? error.message : 'Não foi possível atualizar o nome.'); }
   };
 
-  const saveEmail = () => {
+  const saveEmail = async () => {
     setEmailError('');
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     if (!emailRegex.test(emailInput)) { setEmailError('E-mail inválido.'); return; }
-    const updated = { ...user!, email: emailInput };
-    storage.saveUser(updated);
-    setUser(updated);
-    setEditingEmail(false);
-    showToast('E-mail atualizado com sucesso!');
+    try {
+      const result = await api.updateProfile({ name: user!.name, email: emailInput });
+      const updated = { ...user!, name: result.user.name, email: result.user.email };
+      storage.saveUser(updated); setUser(updated); setEditingEmail(false);
+      showToast('E-mail atualizado com sucesso!');
+    } catch (error) { setEmailError(error instanceof Error ? error.message : 'Não foi possível atualizar o e-mail.'); }
   };
 
-  const savePassword = () => {
+  const savePassword = async () => {
     setPwError('');
     if (!currentPw) { setPwError('Informe a senha atual.'); return; }
     if (newPw.length < 8) { setPwError('A nova senha deve ter pelo menos 8 caracteres.'); return; }
     if (newPw !== confirmPw) { setPwError('As senhas não coincidem.'); return; }
-    setShowPasswordForm(false);
-    setCurrentPw(''); setNewPw(''); setConfirmPw('');
-    showToast('Senha alterada com sucesso!');
+    try {
+      await api.updatePassword({ currentPassword: currentPw, newPassword: newPw });
+      setShowPasswordForm(false);
+      setCurrentPw(''); setNewPw(''); setConfirmPw('');
+      showToast('Senha alterada com sucesso!');
+    } catch (error) { setPwError(error instanceof Error ? error.message : 'Não foi possível alterar a senha.'); }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try { await api.logout(); } catch (error) { console.error('Erro ao encerrar sessão:', error); }
     storage.setAuthenticated(false);
     navigate('/login', { replace: true });
   };
@@ -2011,6 +2067,15 @@ const router = createBrowserRouter([
 
 // ─── App ──────────────────────────────────────────────────────────────────────
 export default function App() {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    api.me()
+      .then(({ user }) => storage.setActiveUser(user))
+      .catch(() => storage.setAuthenticated(false))
+      .finally(() => setReady(true));
+  }, []);
+
+  if (!ready) return <div className="min-h-screen bg-[#FAF9F6] flex items-center justify-center text-[#733D26]">Carregando DreamCloset...</div>;
   return (
     <SettingsProvider>
       <RouterProvider router={router} />
